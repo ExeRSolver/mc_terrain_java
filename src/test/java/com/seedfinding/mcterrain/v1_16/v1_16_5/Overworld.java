@@ -1,11 +1,16 @@
 package com.seedfinding.mcterrain.v1_16.v1_16_5;
 
-import com.seedfinding.mcterrain.TestFramework;
+import com.seedfinding.mcbiome.source.BiomeSource;
+import com.seedfinding.mccore.block.Blocks;
 import com.seedfinding.mccore.state.Dimension;
 import com.seedfinding.mccore.version.MCVersion;
+import com.seedfinding.mcterrain.TerrainGenerator;
+import com.seedfinding.mcterrain.TestFramework;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @DisplayName("Minecraft v1.16.5 Overworld")
 @Tag("v1.16.5")
@@ -67,6 +72,15 @@ public class Overworld {
 		65 ,40 ,64 ,72 ,44 ,74 ,53 ,67 ,47 ,49 ,65 ,71 ,55 ,66 ,91 ,84 ,59 ,61 ,47 ,39 ,48 ,39 ,64 ,57 ,66 ,68 ,34 ,64 ,34 ,68 ,71 ,69 ,
 		45 ,72 ,46 ,64 ,67 ,44 ,32 ,46 ,77 ,46 ,64 ,65 ,45 ,67 ,68 ,69 ,80 ,64 ,68 ,68 ,47 ,57 ,51 ,58 ,43 ,79 ,62 ,63 ,71 ,49 ,80 ,80 ,
 		};
+
+	@Test
+	public void firstHeightInOceanColumn() {
+		TerrainGenerator terrain = TerrainGenerator.of(BiomeSource.of(DIMENSION, VERSION, 1L));
+		assertEquals(63, terrain.getFirstHeightInColumn(-4, 0, TerrainGenerator.WORLD_SURFACE_WG));
+		assertEquals(46, terrain.getFirstHeightInColumn(-4, 0, TerrainGenerator.OCEAN_FLOOR_WG));
+		assertEquals(256, terrain.getFirstHeightInColumn(-4, 0, block -> block == Blocks.AIR));
+		assertEquals(0, terrain.getFirstHeightInColumn(-4, 0, block -> false));
+	}
 
 	@Test
 	@DisplayName("Test Height map version 1.16.5 size 16")

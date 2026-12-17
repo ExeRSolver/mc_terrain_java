@@ -184,30 +184,30 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 		double xzStep = xzScale / noiseSettings.samplingSettings.xzFactor;
 		double yStep = yScale / noiseSettings.samplingSettings.yFactor;
 
-		double minNoise = 0.0D;
-		double maxNoise = 0.0D;
-		double mainNoise = 0.0D;
-		double persistence = 1.0D;
+		double mainNoise = sampleOctaves(this.mainPerlinNoise, x, y, z, xzStep, yStep);
+		double blend = (mainNoise / 10.0D + 1.0D) / 2.0D;
+		// Outside the blend range only one of the two noise fields contributes.
+		if (blend < 0.0D || blend > 1.0D) {
+			OctavePerlinNoiseSampler limit = blend < 0.0D ? this.minLimitPerlinNoise : this.maxLimitPerlinNoise;
+			return sampleOctaves(limit, x, y, z, xzScale, yScale) / NoiseSettings.NOISE_SCALE;
+		}
+		double minNoise = sampleOctaves(this.minLimitPerlinNoise, x, y, z, xzScale, yScale);
+		double maxNoise = sampleOctaves(this.maxLimitPerlinNoise, x, y, z, xzScale, yScale);
+		return MathHelper.lerp(blend, minNoise / NoiseSettings.NOISE_SCALE, maxNoise / NoiseSettings.NOISE_SCALE);
+	}
 
-		for(int octave = 0; octave < 16; ++octave) {
+	private static double sampleOctaves(OctavePerlinNoiseSampler sampler, int x, int y, int z, double xzScale, double yScale) {
+		double noise = 0.0D;
+		double persistence = 1.0D;
+		for (int octave = 0; octave < sampler.getCount(); ++octave) {
 			double cellX = maintainPrecision((double)x * xzScale * persistence);
 			double cellY = maintainPrecision((double)y * yScale * persistence);
 			double cellZ = maintainPrecision((double)z * xzScale * persistence);
 			double sy = yScale * persistence;
-			minNoise += this.minLimitPerlinNoise.getOctave(octave).sample(cellX, cellY, cellZ, sy, (double)y * sy) / persistence;
-			maxNoise += this.maxLimitPerlinNoise.getOctave(octave).sample(cellX, cellY, cellZ, sy, (double)y * sy) / persistence;
-			if(octave < 8) {
-				mainNoise += this.mainPerlinNoise.getOctave(octave).sample(
-					maintainPrecision((double)x * xzStep * persistence),
-					maintainPrecision((double)y * yStep * persistence),
-					maintainPrecision((double)z * xzStep * persistence),
-					yStep * persistence,
-					(double)y * yStep * persistence) / persistence;
-			}
+			noise += sampler.getOctave(octave).sample(cellX, cellY, cellZ, sy, (double)y * sy) / persistence;
 			persistence /= 2.0D;
 		}
-
-		return clampedLerp(minNoise / NoiseSettings.NOISE_SCALE, maxNoise / NoiseSettings.NOISE_SCALE, (mainNoise / 10.0D + 1.0D) / 2.0D);
+		return noise;
 	}
 
 	/**
@@ -372,15 +372,14 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 	}
 
 	protected double[] sampleNoiseColumn(int x, int z) {
-		long key = ((((long)x) & 0xFFFFFFFFL) << 32) | (((long)z) & 0xFFFFFFFFL);
-		if(noiseColumnCache.containsKey(key)) {
-			return noiseColumnCache.get(key);
-		} else {
-			double[] ds = new double[this.noiseSizeY + 1];
-			this.sampleNoiseColumn(ds, x, z);
-			noiseColumnCache.put(key, ds);
-			return ds;
+		long key = getKey(x, z);
+		double[] column = noiseColumnCache.get(key);
+		if (column == null) {
+			column = new double[this.noiseSizeY + 1];
+			this.sampleNoiseColumn(column, x, z);
+			noiseColumnCache.put(key, column);
 		}
+		return column;
 	}
 
 	public Block[] getColumnAt(int x, int z) {
@@ -581,29 +580,33 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 		int posZ = Math.floorMod(z, this.chunkWidth);
 		double percentX = (double)posX / (double)this.chunkWidth;
 		double percentZ = (double)posZ / (double)this.chunkWidth;
-		double[][] ds = new double[][] {
-			this.sampleNoiseColumn(cellX, cellZ),
-			this.sampleNoiseColumn(cellX, cellZ + 1),
-			this.sampleNoiseColumn(cellX + 1, cellZ),
-			this.sampleNoiseColumn(cellX + 1, cellZ + 1)
-		};
+		// On a cell boundary the opposite side has zero interpolation weight.
+		double[] n00 = this.sampleNoiseColumn(cellX, cellZ);
+		double[] n01 = posZ == 0 ? n00 : this.sampleNoiseColumn(cellX, cellZ + 1);
+		double[] n10 = posX == 0 ? n00 : this.sampleNoiseColumn(cellX + 1, cellZ);
+		double[] n11 = posX == 0 || posZ == 0 ? n00 : this.sampleNoiseColumn(cellX + 1, cellZ + 1);
+		boolean hasJigsaw = jigsawBoxes != null && jigsawJunction != null;
+		// Custom generators can override getBlockFromNoise and use the exact noise value.
+		boolean signOnly = !hasJigsaw && (getClass() == OverworldTerrainGenerator.class || getClass() == NetherTerrainGenerator.class || getClass() == EndTerrainGenerator.class);
 
-		for(int cellY = this.noiseSizeY - 1; cellY >= 0; --cellY) {
-			double xyz = ds[0][cellY];
-			double xyz1 = ds[1][cellY];
-			double x1yz = ds[2][cellY];
-			double x1yz1 = ds[3][cellY];
-			double xy1z = ds[0][cellY + 1];
-			double xy1z1 = ds[1][cellY + 1];
-			double x1y1z = ds[2][cellY + 1];
-			double x1y1z1 = ds[3][cellY + 1];
+		for (int cellY = this.noiseSizeY - 1; cellY >= 0; --cellY) {
+			double xyz = n00[cellY];
+			double xyz1 = n01[cellY];
+			double x1yz = n10[cellY];
+			double x1yz1 = n11[cellY];
+			double xy1z = n00[cellY + 1];
+			double xy1z1 = n01[cellY + 1];
+			double x1y1z = n10[cellY + 1];
+			double x1y1z1 = n11[cellY + 1];
 
-			for(int posY = this.chunkHeight - 1; posY >= 0; --posY) {
+			// Interpolation cannot produce solid terrain if all eight corners are nonpositive.
+			boolean noSolid = signOnly && xyz <= 0 && xyz1 <= 0 && x1yz <= 0 && x1yz1 <= 0 && xy1z <= 0 && xy1z1 <= 0 && x1y1z <= 0 && x1y1z1 <= 0;
+			for (int posY = this.chunkHeight - 1; posY >= 0; --posY) {
 				double percentY = (double)posY / (double)this.chunkHeight;
 				// this is not a bug, mojang does not respect order
-				double noise = MathHelper.lerp3(percentY, percentX, percentZ, xyz, xy1z, x1yz, x1y1z, xyz1, xy1z1, x1yz1, x1y1z1);
+				double noise = noSolid ? 0.0D : MathHelper.lerp3(percentY, percentX, percentZ, xyz, xy1z, x1yz, x1y1z, xyz1, xy1z1, x1yz1, x1y1z1);
 				int y = cellY * this.chunkHeight + posY;
-				if(jigsawBoxes != null && jigsawJunction != null) {
+				if (hasJigsaw) {
 					noise = applyJigsawToNoise(noise, new BPos(x, y, z), jigsawBoxes, jigsawJunction);
 				}
 				Block block = this.getBlockFromNoise(noise, y);
