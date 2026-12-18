@@ -74,6 +74,19 @@ public class Overworld {
 		};
 
 	@Test
+	public void sharedNoiseKeepsWorldSeedsIndependent() {
+		TerrainGenerator first = TerrainGenerator.of(BiomeSource.of(DIMENSION, VERSION, 46L));
+		TerrainGenerator end = TerrainGenerator.of(BiomeSource.of(Dimension.END, VERSION, 46L));
+		TerrainGenerator sameLowBits = TerrainGenerator.of(BiomeSource.of(DIMENSION, VERSION, 46L + (1L << 48)));
+		TerrainGenerator other = TerrainGenerator.of(BiomeSource.of(DIMENSION, VERSION, -8L));
+
+		assertEquals(68, first.getHeightOnGround(165, 162));
+		assertEquals(57, end.getHeightOnGround(2351, -5321));
+		assertEquals(70, sameLowBits.getHeightOnGround(165, 162));
+		assertEquals(63, other.getHeightOnGround(165, 162));
+	}
+
+	@Test
 	public void firstHeightInOceanColumn() {
 		TerrainGenerator terrain = TerrainGenerator.of(BiomeSource.of(DIMENSION, VERSION, 1L));
 		assertEquals(63, terrain.getFirstHeightInColumn(-4, 0, TerrainGenerator.WORLD_SURFACE_WG));

@@ -11,6 +11,7 @@ import com.seedfinding.mccore.util.data.Pair;
 import com.seedfinding.mccore.util.data.Triplet;
 import com.seedfinding.mccore.util.pos.BPos;
 import com.seedfinding.mccore.version.MCVersion;
+import com.seedfinding.mcmath.util.Mth;
 import com.seedfinding.mcnoise.noise.NoiseSampler;
 import com.seedfinding.mcnoise.perlin.OctavePerlinNoiseSampler;
 import com.seedfinding.mcnoise.perlin.PerlinNoiseSampler;
@@ -61,11 +62,8 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 	private final int noiseSizeY;
 	private final int noiseSizeZ;
 	private final NoiseSettings noiseSettings;
-	private final OctavePerlinNoiseSampler minLimitPerlinNoise;
-	private final OctavePerlinNoiseSampler maxLimitPerlinNoise;
-	private final OctavePerlinNoiseSampler mainPerlinNoise;
+	private final TerrainNoise terrainNoise;
 	private final NoiseSampler surfaceDepthNoise;
-	private final OctavePerlinNoiseSampler scaleNoise;
 	private final double densityFactor;
 	private final double densityOffset;
 	private final Map<Long, double[]> noiseColumnCache = new HashMap<>();
@@ -79,6 +77,33 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 
 	private static final LCG SCALE_ADVANCE = LCG.JAVA.combine(2620);
 	private static final LCG SURFACE_ADVANCE = LCG.JAVA.combine(1048);
+
+	// All dimensions start with the same read-only octaves. Keep just the last seed per thread.
+	private static final class TerrainNoise {
+		private static final ThreadLocal<TerrainNoise> LAST = new ThreadLocal<>();
+		final long seed, nextSeed;
+		final OctavePerlinNoiseSampler min, max, main;
+
+		static TerrainNoise forSeed(long worldSeed) {
+			long seed = worldSeed & Mth.MASK_48;
+			TerrainNoise noise = LAST.get();
+			if (noise == null || noise.seed != seed) {
+				noise = new TerrainNoise(seed);
+				LAST.set(noise);
+			}
+			return noise;
+		}
+
+		private TerrainNoise(long seed) {
+			this.seed = seed;
+			ChunkRand rand = new ChunkRand(seed);
+			// We sample individual octaves, so the aggregate scaling is unused.
+			min = new OctavePerlinNoiseSampler(rand, 16);
+			max = new OctavePerlinNoiseSampler(rand, 16);
+			main = new OctavePerlinNoiseSampler(rand, 8);
+			nextSeed = rand.getSeed();
+		}
+	}
 
 	public SurfaceGenerator(BiomeSource biomeSource,
 							int worldHeight,
@@ -99,17 +124,8 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 		this.densityFactor = densityFactor;
 		this.densityOffset = densityOffset;
 
-		this.random = new ChunkRand(biomeSource.getWorldSeed());
-		if(version.isOlderThan(MCVersion.v1_15)) {
-			// those lines can be simplified to setting the lacunarity correctly to the lowest (FIXME)
-			this.minLimitPerlinNoise = new OctavePerlinNoiseSampler(this.random, 16);
-			this.maxLimitPerlinNoise = new OctavePerlinNoiseSampler(this.random, 16);
-			this.mainPerlinNoise = new OctavePerlinNoiseSampler(this.random, 8);
-		} else {
-			this.minLimitPerlinNoise = new OctavePerlinNoiseSampler(this.random, IntStream.rangeClosed(-15, 0));
-			this.maxLimitPerlinNoise = new OctavePerlinNoiseSampler(this.random, IntStream.rangeClosed(-15, 0));
-			this.mainPerlinNoise = new OctavePerlinNoiseSampler(this.random, IntStream.rangeClosed(-7, 0));
-		}
+		this.terrainNoise = TerrainNoise.forSeed(biomeSource.getWorldSeed());
+		this.random = new ChunkRand(terrainNoise.nextSeed, false);
 
 		if(version.isOlderOrEqualTo(MCVersion.v1_13_2) && getDimension() == Dimension.END) {
 			this.surfaceDepthNoise = null;
@@ -127,12 +143,17 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 			}
 		}
 
+		// Only the Overworld uses depth noise. Preserve the samplers and RNG state for subclasses.
+		if ((getClass() == NetherTerrainGenerator.class || getClass() == EndTerrainGenerator.class)
+			&& biomeSource.getDimension() != Dimension.OVERWORLD) {
+			this.depthNoise = null;
+			return;
+		}
 
 		if(version.isOlderOrEqualTo(MCVersion.v1_13_2)) {
-			// this is important as nextInt can skip...
-			scaleNoise = new OctavePerlinNoiseSampler(this.random, 10);
+			// Legacy shuffles can consume extra nextInt calls before depth noise.
+			new OctavePerlinNoiseSampler(this.random, 10);
 		} else {
-			scaleNoise = null;
 			this.random.advance(SCALE_ADVANCE);
 		}
 
@@ -141,9 +162,6 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 		} else {
 			this.depthNoise = new OctavePerlinNoiseSampler(this.random, IntStream.rangeClosed(-15, 0));
 		}
-
-		// this.EndNoise=new OctavePerlinNoiseSampler(new ChunkRand(biomeSource.getWorldSeed()), 4);
-
 	}
 
 	public int getMinWorldHeight() {
@@ -184,15 +202,15 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 		double xzStep = xzScale / noiseSettings.samplingSettings.xzFactor;
 		double yStep = yScale / noiseSettings.samplingSettings.yFactor;
 
-		double mainNoise = sampleOctaves(this.mainPerlinNoise, x, y, z, xzStep, yStep);
+		double mainNoise = sampleOctaves(terrainNoise.main, x, y, z, xzStep, yStep);
 		double blend = (mainNoise / 10.0D + 1.0D) / 2.0D;
 		// Outside the blend range only one of the two noise fields contributes.
 		if (blend < 0.0D || blend > 1.0D) {
-			OctavePerlinNoiseSampler limit = blend < 0.0D ? this.minLimitPerlinNoise : this.maxLimitPerlinNoise;
+			OctavePerlinNoiseSampler limit = blend < 0.0D ? terrainNoise.min : terrainNoise.max;
 			return sampleOctaves(limit, x, y, z, xzScale, yScale) / NoiseSettings.NOISE_SCALE;
 		}
-		double minNoise = sampleOctaves(this.minLimitPerlinNoise, x, y, z, xzScale, yScale);
-		double maxNoise = sampleOctaves(this.maxLimitPerlinNoise, x, y, z, xzScale, yScale);
+		double minNoise = sampleOctaves(terrainNoise.min, x, y, z, xzScale, yScale);
+		double maxNoise = sampleOctaves(terrainNoise.max, x, y, z, xzScale, yScale);
 		return MathHelper.lerp(blend, minNoise / NoiseSettings.NOISE_SCALE, maxNoise / NoiseSettings.NOISE_SCALE);
 	}
 
@@ -297,9 +315,9 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 			xzStep = (float)xzStep;
 			yStep = (float)yStep;
 		}
-		double[] minNoiseYLevels = sampleNoiseOnYLevel(this.minLimitPerlinNoise, this.noiseSizeY(), x, z, xzScale, yScale, xzScale);
-		double[] maxNoiseYLevels = sampleNoiseOnYLevel(this.maxLimitPerlinNoise, this.noiseSizeY(), x, z, xzScale, yScale, xzScale);
-		double[] mainNoiseYLevels = sampleNoiseOnYLevel(this.mainPerlinNoise, this.noiseSizeY(), x, z, xzStep, yStep, xzStep);
+		double[] minNoiseYLevels = sampleNoiseOnYLevel(terrainNoise.min, this.noiseSizeY(), x, z, xzScale, yScale, xzScale);
+		double[] maxNoiseYLevels = sampleNoiseOnYLevel(terrainNoise.max, this.noiseSizeY(), x, z, xzScale, yScale, xzScale);
+		double[] mainNoiseYLevels = sampleNoiseOnYLevel(terrainNoise.main, this.noiseSizeY(), x, z, xzStep, yStep, xzStep);
 
 		int sizeY = (int)this.getMaxNoiseY();
 
