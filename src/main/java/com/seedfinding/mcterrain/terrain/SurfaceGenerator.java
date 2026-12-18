@@ -502,7 +502,7 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 	}
 
 	private long getKey(int x, int z) {
-		return ((((long)x) & 0xFFFFFFFFL) << 32) | (((long)z) & 0xFFFFFFFFL);
+		return ((long)(x * 0x9E3779B9) << 32) | (z & 0xFFFFFFFFL);
 	}
 
 	public Optional<Block> getBlockAt(int x, int y, int z) {
