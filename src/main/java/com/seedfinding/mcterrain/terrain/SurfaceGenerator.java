@@ -22,9 +22,11 @@ import com.seedfinding.mcterrain.TerrainGenerator;
 import com.seedfinding.mcterrain.utils.NoiseSettings;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -73,6 +75,8 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 	private final Map<Long, Block[]> biomeJigsawColumnCache = new HashMap<>();
 	private final Map<Long, Long> chunkSeeds = new HashMap<>();
 	private final Map<Long, Long> jigsawChunkSeeds = new HashMap<>();
+	private final Set<Long> bedrockChunks = new HashSet<>();
+	private final Set<Long> jigsawBedrockChunks = new HashSet<>();
 	private final int worldHeight;
 
 	private static final LCG SCALE_ADVANCE = LCG.JAVA.combine(2620);
@@ -448,23 +452,33 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 
 	@Override
 	public Block[] getBedrockColumnAt(int x, int z) {
-		applyBedrock(x, z, this::getBiomeColumnAt, this.biomeColumnCache, this.chunkSeeds);
+		long chunkKey = getKey(x >> 4, z >> 4);
+		if (!bedrockChunks.contains(chunkKey)) {
+			applyBedrock(x, z, this::getBiomeColumnAt, biomeColumnCache, chunkSeeds);
+			bedrockChunks.add(chunkKey);
+		}
 		return this.biomeColumnCache.get(this.getKey(x, z));
 	}
 
 	@Override
 	public Block[] getBedrockColumnAt(int x, int z, List<Pair<Supplier<Integer>, BlockBox>> jigsawBoxes, List<BPos> jigsawJunction) {
-		applyBedrock(x, z, this::getBiomeColumnAt, this.jigsawColumnCache, this.jigsawChunkSeeds);
-		return this.jigsawColumnCache.get(this.getKey(x, z));
+		if (jigsawBoxes == null || jigsawJunction == null)
+			return null;
+		long chunkKey = getKey(x >> 4, z >> 4);
+		if (!jigsawBedrockChunks.contains(chunkKey)) {
+			applyBedrock(x, z, (px, pz) -> getBiomeColumnAt(px, pz, jigsawBoxes, jigsawJunction), biomeJigsawColumnCache, jigsawChunkSeeds);
+			jigsawBedrockChunks.add(chunkKey);
+		}
+		return biomeJigsawColumnCache.get(getKey(x, z));
 	}
 
 	public void applyBedrock(int x, int z, BiFunction<Integer, Integer, Block[]> columnProvider, Map<Long, Block[]> cacheProvider, Map<Long, Long> seedProvider) {
-		int chunkX = x >> 4;
-		int chunkZ = z >> 4;
-		int maxChunkX = (chunkX << 4) + 15;
-		int maxChunkZ = (chunkZ << 4) + 15;
+		int minX = x & ~15;
+		int minZ = z & ~15;
+		int maxChunkX = minX + 15;
+		int maxChunkZ = minZ + 15;
 		// generate the full chunk
-		this.getBiomeColumnAt(maxChunkX, maxChunkZ);
+		columnProvider.apply(maxChunkX, maxChunkZ);
 		// get the last seed
 		Long seed = seedProvider.get(getKey(maxChunkX, maxChunkZ));
 		// should not fail
@@ -480,7 +494,7 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 			for(int X = 0; X < 16; X++) {
 				for(int Z = 0; Z < 16; Z++) {
 					// should be a cache hit only
-					Block[] buffer = columnProvider.apply(chunkX + X, chunkZ + Z);
+					Block[] buffer = columnProvider.apply(minX + X, minZ + Z);
 					if(roofOk) {
 						for(int y = 0; y < 5; y++) {
 							if(y <= rand.nextInt(5)) {
@@ -495,7 +509,7 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 							}
 						}
 					}
-					cacheProvider.put(getKey(chunkX + X, chunkZ + Z), buffer);
+					cacheProvider.put(getKey(minX + X, minZ + Z), buffer);
 				}
 			}
 		}

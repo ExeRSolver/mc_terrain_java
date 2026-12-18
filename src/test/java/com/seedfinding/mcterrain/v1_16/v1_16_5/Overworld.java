@@ -6,9 +6,12 @@ import com.seedfinding.mccore.state.Dimension;
 import com.seedfinding.mccore.version.MCVersion;
 import com.seedfinding.mcterrain.TerrainGenerator;
 import com.seedfinding.mcterrain.TestFramework;
+import com.seedfinding.mcterrain.terrain.OverworldTerrainGenerator;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+
+import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -72,6 +75,26 @@ public class Overworld {
 		65 ,40 ,64 ,72 ,44 ,74 ,53 ,67 ,47 ,49 ,65 ,71 ,55 ,66 ,91 ,84 ,59 ,61 ,47 ,39 ,48 ,39 ,64 ,57 ,66 ,68 ,34 ,64 ,34 ,68 ,71 ,69 ,
 		45 ,72 ,46 ,64 ,67 ,44 ,32 ,46 ,77 ,46 ,64 ,65 ,45 ,67 ,68 ,69 ,80 ,64 ,68 ,68 ,47 ,57 ,51 ,58 ,43 ,79 ,62 ,63 ,71 ,49 ,80 ,80 ,
 		};
+
+	@Test
+	public void bedrockIsAppliedOncePerChunk() {
+		int[] passes = {0};
+		TerrainGenerator terrain = new OverworldTerrainGenerator(BiomeSource.of(DIMENSION, VERSION, 46L)) {
+			@Override
+			public int getBedrockFloorPosition() {
+				passes[0]++;
+				return super.getBedrockFloorPosition();
+			}
+		};
+		assertEquals(Blocks.BEDROCK, terrain.getBedrockColumnAt(160, 160)[0]);
+		assertEquals(Blocks.BEDROCK, terrain.getBedrockColumnAt(175, 175)[0]);
+		assertEquals(1, passes[0]);
+		assertEquals(Blocks.STONE, terrain.getColumnAt(10, 10)[0]);
+		assertEquals(Blocks.BEDROCK, terrain.getBedrockColumnAt(-1, -16)[0]);
+		assertEquals(2, passes[0]);
+		assertEquals(Blocks.BEDROCK, terrain.getBedrockColumnAt(160, 160, Collections.emptyList(), Collections.emptyList())[0]);
+		assertEquals(3, passes[0]);
+	}
 
 	@Test
 	public void sharedNoiseKeepsWorldSeedsIndependent() {
