@@ -427,27 +427,19 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 	}
 
 	public Block[] getBiomeColumnAt(int x, int z) {
-		long key=getKey(x,z);
-		if (biomeColumnCache.containsKey(key)){
-			return biomeColumnCache.get(key);
-		}else{
-			Block[] blocks=this.generateBiomeColumnBefore(x, z, this::getColumnAt, this.biomeColumnCache, this.chunkSeeds);
-			biomeColumnCache.put(key,blocks);
-			return blocks;
-		}
+		Block[] cached = biomeColumnCache.get(getKey(x, z));
+		if (cached != null)
+			return cached;
+		return generateBiomeColumnBefore(x, z, this::getColumnAt, biomeColumnCache, chunkSeeds);
 	}
 
 	@Override
 	public Block[] getBiomeColumnAt(int x, int z, List<Pair<Supplier<Integer>, BlockBox>> jigsawBoxes, List<BPos> jigsawJunction) {
 		if(jigsawBoxes == null || jigsawJunction == null) return null;
-		long key=getKey(x,z);
-		if (biomeJigsawColumnCache.containsKey(key)){
-			return biomeJigsawColumnCache.get(key);
-		}else{
-			Block[] blocks=this.generateBiomeColumnBefore(x, z, (posX, posZ) -> this.getColumnAt(posX, posZ, jigsawBoxes, jigsawJunction), this.biomeJigsawColumnCache, this.jigsawChunkSeeds);
-			biomeJigsawColumnCache.put(key,blocks);
-			return blocks;
-		}
+		Block[] cached = biomeJigsawColumnCache.get(getKey(x, z));
+		if (cached != null)
+			return cached;
+		return generateBiomeColumnBefore(x, z, (px, pz) -> getColumnAt(px, pz, jigsawBoxes, jigsawJunction), biomeJigsawColumnCache, jigsawChunkSeeds);
 	}
 
 	@Override
@@ -527,16 +519,16 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 		return Optional.of(getColumnAt(x, z)[y]);
 	}
 
-	/**
-	 * Replace the block in the column buffer, warning this function only work with a specifically seeded rand
-	 *
-	 * @param buffer the block buffer from the hulk
-	 * @param x      the x world position
-	 * @param z      the z world position
-	 * @param rand   the specific rand for this column
-	 */
-	private void replaceBiomeBlocks(Block[] buffer, int x, int z, ChunkRand rand) {
-		int y = (int) com.seedfinding.mcterrain.utils.MathHelper.clamp(this.getHeightOnGround(x, z), this.getMinWorldHeight(), this.getMaxWorldHeight() - 1);
+	private int groundHeight(Block[] column) {
+		Block ground = getDefaultBlock();
+		int height = column.length;
+		while (height > 0 && column[height - 1] != ground)
+			height--;
+		return height;
+	}
+
+	private void replaceBiomeBlocks(Block[] buffer, int x, int z, int height, ChunkRand rand) {
+		int y = (int) com.seedfinding.mcterrain.utils.MathHelper.clamp(height, this.getMinWorldHeight(), this.getMaxWorldHeight() - 1);
 		double noise = this.surfaceDepthNoise.sample((double)x * 0.0625D, (double)z * 0.0625D, 0.0625D, (double)(x & 15) * 0.0625D) * 15.0D;
 		Biome biome = this.biomeSource.getBiome(x, y, z);
 		biome.getSurfaceBuilder().applyToColumn(this.getBiomeSource(), rand, buffer, biome, x, z, y, 0, noise,
@@ -544,7 +536,7 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 	}
 
 	/**
-	 * This function generate a full chunk until the position based on a hulk column provider
+	 * Generate missing biome columns through (x, z) in chunk order.
 	 *
 	 * @param x              the world x position
 	 * @param z              the world z position
@@ -554,32 +546,34 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 	 * @return the block column
 	 */
 	public Block[] generateBiomeColumnBefore(int x, int z, BiFunction<Integer, Integer, Block[]> columnProvider, Map<Long, Block[]> cacheProvider, Map<Long, Long> seedProvider) {
-		int chunkX = x >> 4;
-		int chunkZ = z >> 4;
+		int minX = x & ~15;
+		int minZ = z & ~15;
+		int target = (x & 15) * 16 + (z & 15);
 		ChunkRand rand = new ChunkRand();
-		rand.setTerrainSeed(chunkX, chunkZ, this.getVersion());
-		int minChunkX = chunkX << 4;
-		int minChunkZ = chunkZ << 4;
-		for(int X = 0; X < 16; X++) {
-			for(int Z = 0; Z < 16; Z++) {
-				int posX = minChunkX + X;
-				int posZ = minChunkZ + Z;
-				long key = this.getKey(posX, posZ);
-				Long seed = seedProvider.get(key);
-				if(seed == null) {
-					assert !cacheProvider.containsKey(key);
-					Block[] buffer = columnProvider.apply(posX, posZ);
-					this.replaceBiomeBlocks(buffer, posX, posZ, rand);
-					cacheProvider.put(key, buffer);
-					seedProvider.put(key, rand.getSeed());
-				} else {
-					rand.setSeed(seed, false);
-				}
-				// if we reached the desired position
-				if(posX == x && posZ == z) {
-					return cacheProvider.get(key);
-				}
+		// Walk back over only the missing columns, then resume in the original X/Z order.
+		int start = target;
+		while (start >= 0) {
+			Long seed = seedProvider.get(getKey(minX + start / 16, minZ + start % 16));
+			if (seed != null) {
+				rand.setSeed(seed, false);
+				break;
 			}
+			start--;
+		}
+		if (start < 0)
+			rand.setTerrainSeed(x >> 4, z >> 4, getVersion());
+
+		// Jigsaw columns can differ from the natural ground used for biome selection.
+		boolean rawTerrain = cacheProvider == biomeColumnCache && isBuiltInGenerator();
+		for (int i = start + 1; i <= target; i++) {
+			int posX = minX + i / 16;
+			int posZ = minZ + i % 16;
+			long key = getKey(posX, posZ);
+			Block[] buffer = columnProvider.apply(posX, posZ);
+			int height = rawTerrain ? groundHeight(buffer) : getHeightOnGround(posX, posZ);
+			replaceBiomeBlocks(buffer, posX, posZ, height, rand);
+			cacheProvider.put(key, buffer);
+			seedProvider.put(key, rand.getSeed());
 		}
 		return cacheProvider.get(getKey(x, z));
 	}
@@ -603,6 +597,10 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 		return noise;
 	}
 
+	private boolean isBuiltInGenerator() {
+		return getClass() == OverworldTerrainGenerator.class || getClass() == NetherTerrainGenerator.class || getClass() == EndTerrainGenerator.class;
+	}
+
 	public int generateColumn(Block[] buffer, int x, int z, Predicate<Block> blockPredicate, List<Pair<Supplier<Integer>, BlockBox>> jigsawBoxes, List<BPos> jigsawJunction) {
 		// those are the coordinates of the region in the grid chosen
 		int cellX = Math.floorDiv(x, this.chunkWidth);
@@ -619,7 +617,7 @@ public abstract class SurfaceGenerator extends TerrainGenerator {
 		double[] n11 = posX == 0 || posZ == 0 ? n00 : this.sampleNoiseColumn(cellX + 1, cellZ + 1);
 		boolean hasJigsaw = jigsawBoxes != null && jigsawJunction != null;
 		// Custom generators can override getBlockFromNoise and use the exact noise value.
-		boolean signOnly = !hasJigsaw && (getClass() == OverworldTerrainGenerator.class || getClass() == NetherTerrainGenerator.class || getClass() == EndTerrainGenerator.class);
+		boolean signOnly = !hasJigsaw && isBuiltInGenerator();
 
 		for (int cellY = this.noiseSizeY - 1; cellY >= 0; --cellY) {
 			double xyz = n00[cellY];
